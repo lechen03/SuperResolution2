@@ -1,0 +1,1 @@
+C:\Users\cl759\ai-projects\ai-engine-direct-helper\samples\android\SuperResolution2\app\src\main\cpp\CMakeLists.txt
