@@ -9,48 +9,38 @@
 package com.example.superresolution;
 
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.annotation.Nullable;
+import androidx.annotation.NonNull;
+import androidx.camera.view.PreviewView;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
-import android.database.Cursor;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Environment;
 import android.os.Bundle;
-import android.provider.DocumentsContract;
-import android.provider.MediaStore;
+import android.os.Environment;
 import android.provider.Settings;
 import android.system.Os;
 import android.util.Log;
 import android.view.View;
-//import android.widget.TextView;
 import android.widget.*;
 
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.util.ArrayList;
 
 import org.opencv.android.OpenCVLoader;
-import org.opencv.android.Utils;
-import org.opencv.core.Core;
-import org.opencv.core.CvType;
-import org.opencv.core.Mat;
-import org.opencv.core.Size;
-import org.opencv.imgproc.Imgproc;
 
 
 import com.example.superresolution.databinding.ActivityMainBinding;
 
-public class MainActivity extends AppCompatActivity {
+public class MainActivity extends AppCompatActivity implements DepthEstimator.DepthCallback {
 
     // Used to load the 'superresolution' library on application startup.
     static {
@@ -58,8 +48,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private ActivityMainBinding binding;
-    private static final int PICK_IMAGE_REQUEST = 1;
-    private ImageView inputImagePreview, outputImagePreview;
+    private ImageView outputImagePreview;
     private Spinner spinner_models;
  	private ArrayList<String> CV_Models = new ArrayList<>();
     private String nativeLibPath = "";
@@ -68,13 +57,16 @@ public class MainActivity extends AppCompatActivity {
 	private String TAG = "superresolution";
 	private boolean DEBUG = false;
 	private String selectedItem = "";
-	private String input_img = "";
-    private String output_img = "";
     private File rootDir;
+
+    // Camera-related fields
+    private CameraManager cameraManager;
+    private DepthEstimator depthEstimator;
+    private PreviewView cameraPreviewView;
+    private static final int CAMERA_PERMISSION_REQUEST_CODE = 100;
+    private boolean isCameraActive = false;
     private static final int MODEL_INPUT_WIDTH = 518;
     private static final int MODEL_INPUT_HEIGHT = 518;
-    private int originalImageWidth = 0;
-    private int originalImageHeight = 0;
     public void requestPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
@@ -126,110 +118,106 @@ public class MainActivity extends AppCompatActivity {
         }
         if(DEBUG) Log.d(TAG,"nativeLibPath: " + nativeLibPath);
 
-        inputImagePreview = findViewById(R.id.inputImagePreview);
         outputImagePreview = findViewById(R.id.outputImagePreview);
-        Button selectImageButton = findViewById(R.id.selectImageButton);
-        Button covertImageButton = findViewById(R.id.covertImageButton);
-		
-        selectImageButton.setOnClickListener(v -> {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType("image/*");
-            startActivityForResult(intent, PICK_IMAGE_REQUEST);
-        });
+        Button cameraButton = findViewById(R.id.cameraToggleButton);
 
-        covertImageButton.setOnClickListener(v -> {
-            Log.d(TAG,"covertImageButton,input_img=" + input_img);
-            File input_imgFile = new File(input_img);
-            if (!input_imgFile.exists()) {
-                Toast.makeText(getApplicationContext(),"Please select input image first!", Toast.LENGTH_SHORT).show();
-                return;
-            }
-
-            String model_name = cv_path + selectedItem + ".bin";
-            Log.d(TAG,"covertImageButton,model_name=" + model_name);
-
-            output_img = cv_path + selectedItem + "_output.jpg";
-            if(DEBUG) Log.d(TAG,"covertImageButton,output_img=" + output_img);
-
-            Bitmap bitmap = BitmapFactory.decodeFile(input_img);
-            Bitmap resizedBitmap = Bitmap.createScaledBitmap(bitmap, MODEL_INPUT_WIDTH, MODEL_INPUT_HEIGHT, true);
-
-            ByteBuffer inputBuffer = preprocess(resizedBitmap);
-
-            int modelOutputWidth = MODEL_INPUT_WIDTH;
-            int modelOutputHeight = MODEL_INPUT_HEIGHT;
-            int outputBufferSize = modelOutputWidth * modelOutputHeight * 1 * 4; // float32, 1 channel
-            ByteBuffer outputBuffer = ByteBuffer.allocateDirect(outputBufferSize);
-            outputBuffer.order(ByteOrder.nativeOrder());
-
-            SuperResolution(nativeLibPath, model_name, inputBuffer, outputBuffer);
-
-            Bitmap outputBitmap = postprocess(outputBuffer, modelOutputWidth, modelOutputHeight,
-                                              originalImageWidth, originalImageHeight);
-            outputImagePreview.setImageBitmap(outputBitmap);
-
-            try (FileOutputStream out = new FileOutputStream(output_img)) {
-                outputBitmap.compress(Bitmap.CompressFormat.JPEG, 100, out);
-            } catch (IOException e) {
-                e.printStackTrace();
+        cameraButton.setOnClickListener(v -> {
+            if (!isCameraActive) {
+                if (checkCameraPermission()) {
+                    activateCamera();
+                } else {
+                    requestCameraPermission();
+                }
+            } else {
+                deactivateCamera();
             }
         });
 
 		if(DEBUG) Log.d("superresolution","CV_Models: " + CV_Models);
         showBinFilesList();
-	
+
         TextView textView_models = binding.models;
         textView_models.setText("Select Model:");
+
+        // Initialize depth estimator and camera manager
+        depthEstimator = new DepthEstimator(this, this, cv_path + selectedItem + ".bin", this);
+        cameraManager = new CameraManager(this, depthEstimator, this);
+        cameraPreviewView = findViewById(R.id.cameraPreviewView);
     }
 
-	public String getRealPathFromUri(Context context, Uri uri) {
-		String path = null;
+    private boolean checkCameraPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+    }
 
-		// DocumentProvider
-		if (DocumentsContract.isDocumentUri(context, uri)) {
-			String docId = DocumentsContract.getDocumentId(uri);
-			String[] split = docId.split(":");
-			String type = split[0];
+    private void requestCameraPermission() {
+        ActivityCompat.requestPermissions(this,
+                new String[]{Manifest.permission.CAMERA},
+                CAMERA_PERMISSION_REQUEST_CODE);
+    }
 
-			if ("primary".equalsIgnoreCase(type)) {
-				path = Environment.getExternalStorageDirectory() + "/" + split[1];
-			} else if ("image".equals(type)) {
-				Uri contentUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-				String selection = "_id=?";
-				String[] selectionArgs = new String[]{ split[1] };
-				path = getDataColumn(context, contentUri, selection, selectionArgs);
-			}
-		}
-		// MediaStore (and general)
-		else if ("content".equalsIgnoreCase(uri.getScheme())) {
-			path = getDataColumn(context, uri, null, null);
-		}
-		// File
-		else if ("file".equalsIgnoreCase(uri.getScheme())) {
-			path = uri.getPath();
-		}
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == CAMERA_PERMISSION_REQUEST_CODE) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                activateCamera();
+            } else {
+                Toast.makeText(this, "Camera permission required", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
 
-		return path;
-	}
+    private void activateCamera() {
+        try {
+            String modelPath = cv_path + selectedItem + ".bin";
+            depthEstimator.setModel(modelPath);
+            cameraManager.startCamera(cameraPreviewView);
+            isCameraActive = true;
+            Button cameraButton = findViewById(R.id.cameraToggleButton);
+            cameraButton.setText("DEACTIVATE CAMERA");
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to activate camera", e);
+            Toast.makeText(this, "Failed to start camera", Toast.LENGTH_SHORT).show();
+        }
+    }
 
-	private String getDataColumn(Context context, Uri uri, String selection, String[] selectionArgs) {
-		Cursor cursor = null;
-		final String column = "_data";
-		final String[] projection = { column };
+    private void deactivateCamera() {
+        cameraManager.stopCamera();
+        isCameraActive = false;
+        Button cameraButton = findViewById(R.id.cameraToggleButton);
+        cameraButton.setText("ACTIVATE CAMERA");
+        outputImagePreview.setImageBitmap(null); // Clear depth map
+    }
 
-		try {
-			cursor = context.getContentResolver().query(uri, projection, selection, selectionArgs, null);
-			if (cursor != null && cursor.moveToFirst()) {
-				final int index = cursor.getColumnIndexOrThrow(column);
-				return cursor.getString(index);
-			}
-		} finally {
-			if (cursor != null)
-				cursor.close();
-		}
-		return null;
-	}
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (isCameraActive) {
+            deactivateCamera();
+        }
+    }
+
+    @Override
+    public void onDepthMapReady(Bitmap depthMap) {
+        runOnUiThread(() -> {
+            outputImagePreview.setImageBitmap(depthMap);
+        });
+    }
+
+    /**
+     * A native method that is implemented by the 'superresolution' native library,
+     * which is packaged with this application.
+     */
+    public native int SuperResolution(String libsDir, String model_path, ByteBuffer inputBuffer, ByteBuffer outputBuffer);
+
+    /**
+     * Wrapper method for DepthEstimator to call native SuperResolution
+     */
+    public void runSuperResolution(String modelPath, ByteBuffer inputBuffer, ByteBuffer outputBuffer) {
+        SuperResolution(nativeLibPath, modelPath, inputBuffer, outputBuffer);
+    }
+
 
     private void showBinFilesList(){
 		if(DEBUG) Log.d(TAG, "showBinFilesList, CV_Models = "+CV_Models);
@@ -272,86 +260,4 @@ public class MainActivity extends AppCompatActivity {
 		}
     }
 	
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode,
-                                    @Nullable Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if(DEBUG) Log.d(TAG,"requestCode=" + requestCode);
-        if (requestCode == PICK_IMAGE_REQUEST && resultCode == RESULT_OK && data != null) {
-            Uri imageUri = data.getData();
-            if(DEBUG) Log.d(TAG,"imageUri=" + imageUri);
-			input_img = getRealPathFromUri(getApplicationContext(), imageUri);
-			Log.d(TAG,"onActivityResult, input_img=" + input_img);
-
-            File input_imgFile = new File(input_img);
-            if (input_imgFile.exists()) {
-                Bitmap bitmap = BitmapFactory.decodeFile(input_imgFile.getAbsolutePath());
-                inputImagePreview.setImageBitmap(bitmap);
-
-                // Capture original dimensions
-                originalImageWidth = bitmap.getWidth();
-                originalImageHeight = bitmap.getHeight();
-                Log.d(TAG, "Original image size: " + originalImageWidth + "x" + originalImageHeight);
-            }
-        }
-    }
-    /**
-     * A native method that is implemented by the 'superresolution' native library,
-     * which is packaged with this application.
-     */
-    public native int SuperResolution(String libsDir, String model_path, ByteBuffer inputBuffer, ByteBuffer outputBuffer);
-
-    private ByteBuffer preprocess(Bitmap bitmap) {
-        Mat mat = new Mat();
-        Utils.bitmapToMat(bitmap, mat);
-        Imgproc.cvtColor(mat, mat, Imgproc.COLOR_BGR2RGB);
-        mat.convertTo(mat, CvType.CV_32F, 1.0 / 255.0);
-
-        int bufferSize = MODEL_INPUT_WIDTH * MODEL_INPUT_HEIGHT * 3 * 4; // float32
-        ByteBuffer byteBuffer = ByteBuffer.allocateDirect(bufferSize);
-        byteBuffer.order(ByteOrder.nativeOrder());
-        FloatBuffer floatBuffer = byteBuffer.asFloatBuffer();
-
-        float[] data = new float[MODEL_INPUT_WIDTH * MODEL_INPUT_HEIGHT * 3];
-        mat.get(0, 0, data);
-        floatBuffer.put(data);
-
-        return byteBuffer;
-    }
-
-    private Bitmap postprocess(ByteBuffer buffer, int depthMapWidth, int depthMapHeight,
-                               int targetWidth, int targetHeight) {
-        buffer.rewind();
-        FloatBuffer floatBuffer = buffer.asFloatBuffer();
-
-        // Read single-channel depth data
-        float[] depthData = new float[depthMapWidth * depthMapHeight];
-        floatBuffer.get(depthData);
-
-        // Create grayscale Mat from depth data
-        Mat depthMat = new Mat(depthMapHeight, depthMapWidth, CvType.CV_32FC1);
-        depthMat.put(0, 0, depthData);
-
-        // Normalize depth to 0-255 range for colormap
-        Mat normalizedDepth = new Mat();
-        Core.normalize(depthMat, normalizedDepth, 0, 255, Core.NORM_MINMAX, CvType.CV_8UC1);
-
-        // Apply JET colormap (blue=near, red=far)
-        Mat colorDepth = new Mat();
-        Imgproc.applyColorMap(normalizedDepth, colorDepth, Imgproc.COLORMAP_JET);
-
-        // Convert BGR to RGB for Android bitmap
-        Imgproc.cvtColor(colorDepth, colorDepth, Imgproc.COLOR_BGR2RGB);
-
-        // Resize back to original image dimensions
-        Mat resizedDepth = new Mat();
-        Size targetSize = new Size(targetWidth, targetHeight);
-        Imgproc.resize(colorDepth, resizedDepth, targetSize, 0, 0, Imgproc.INTER_LINEAR);
-
-        // Convert to bitmap
-        Bitmap bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888);
-        Utils.matToBitmap(resizedDepth, bitmap);
-
-        return bitmap;
-    }
 }

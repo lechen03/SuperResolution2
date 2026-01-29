@@ -59,7 +59,9 @@ cd SuperResolution2
 app/
 ├── src/main/
 │   ├── java/com/example/superresolution/
-│   │   └── MainActivity.java              # Main Android UI & image processing
+│   │   ├── MainActivity.java              # Main Android UI & image processing
+│   │   ├── CameraManager.java             # CameraX setup and lifecycle management
+│   │   └── DepthEstimator.java            # Real-time depth estimation pipeline
 │   ├── cpp/
 │   │   ├── native-lib.cpp                 # JNI bridge to QAI AppBuilder
 │   │   ├── CMakeLists.txt                 # Native build configuration
@@ -98,12 +100,20 @@ The app automatically scans this directory and populates a dropdown with availab
 
 ### 2. Run the App
 
+**Image Mode:**
 1. Launch the app on your Snapdragon device
-2. Grant storage permissions when prompted
+2. Grant storage and camera permissions when prompted
 3. Select a model from the dropdown
 4. Tap "Select Image" to choose an input image
 5. Tap "Convert" to run depth estimation
 6. The output depth heatmap will be displayed and saved to `/sdcard/AIModels/DepthEstimation/`
+
+**Camera Mode (Real-time):**
+1. Tap "Open Camera" to activate the camera
+2. Point the camera at a scene to see real-time depth estimation
+3. The app processes frames at ~30fps for smooth real-time visualization
+4. Upper preview shows camera feed, lower view shows depth map
+5. Tap "Close Camera" to return to image mode
 
 ### 3. Input/Output Specifications
 
@@ -147,6 +157,19 @@ The app automatically scans this directory and populates a dropdown with availab
 - Postprocessing: depth normalization, JET colormap application, resize to original dimensions
 - JNI bridge to native inference code
 
+**CameraManager.java** (`app/src/main/java/com/example/superresolution/CameraManager.java`)
+- CameraX integration for real-time camera preview
+- Manages camera lifecycle (start/stop)
+- Configures ImageAnalysis use case for frame processing
+- Handles camera permission requests
+
+**DepthEstimator.java** (`app/src/main/java/com/example/superresolution/DepthEstimator.java`)
+- Implements ImageAnalysis.Analyzer for real-time frame processing
+- Extracts rotation metadata from ImageProxy to correct orientation
+- YUV to RGB conversion and bitmap preprocessing
+- Frame rate control (~30fps max)
+- Calls native inference and postprocesses depth maps with JET colormap
+
 **native-lib.cpp** (`app/src/main/cpp/native-lib.cpp`)
 - JNI implementation linking Java to QAI AppBuilder
 - Model loading and initialization
@@ -178,6 +201,7 @@ This colormap is standard in depth estimation and provides clear visual discrimi
 - **Target Architecture:** arm64-v8a only
 - **Backend:** QNN HTP (Hexagon Tensor Processor)
 - **Performance Mode:** "burst" mode for optimized inference
+- **Frame Rate:** Real-time camera mode processes up to ~30fps
 - **Memory:** Uses direct ByteBuffers for zero-copy JNI transfer
 - **Input Buffer:** 518 × 518 × 3 × 4 bytes ≈ 3.1 MB
 - **Output Buffer:** 518 × 518 × 1 × 4 bytes ≈ 1.0 MB
@@ -192,9 +216,11 @@ This colormap is standard in depth estimation and provides clear visual discrimi
 
 4. **Model Storage:** Models must be placed in `/sdcard/AIModels/DepthEstimation/` on the device.
 
-5. **Permissions:** The app requires "Manage All Files" permission on Android 11+ to access models and save outputs.
+5. **Permissions:** The app requires "Manage All Files" and camera permissions on Android 11+ to access models, save outputs, and use real-time camera mode.
 
 6. **Aspect Ratio Handling:** Input images are directly resized to 518x518 without aspect ratio preservation. Output is resized back to the original input dimensions.
+
+7. **Camera Orientation:** The app automatically extracts rotation metadata from camera frames and applies correction to ensure depth maps align with the camera preview orientation in real-time mode.
 
 ## Related Resources
 

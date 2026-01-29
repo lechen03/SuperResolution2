@@ -26,34 +26,19 @@
 		android:scrollHorizontally="false"
 		android:spinnerMode="dropdown"/>
 	
-	<LinearLayout
-		android:layout_width="match_parent"
+	<Button
+		android:id="@+id/cameraToggleButton"
+		android:layout_width="wrap_content"
 		android:layout_height="wrap_content"
-		android:orientation="horizontal"
 		android:layout_marginTop="8dp"
-		android:padding="4dp">
+		android:text="ACTIVATE CAMERA" />
 
-		<Button
-			android:id="@+id/selectImageButton"
-			android:layout_width="wrap_content"
-			android:layout_height="wrap_content"
-			android:layout_marginEnd="8dp"
-			android:text="Select Input Image" />
-
-		<Button
-			android:id="@+id/covertImageButton"
-			android:layout_width="wrap_content"
-			android:layout_height="wrap_content"
-			android:text="Convert" />
-	</LinearLayout>
-
-    <ImageView
-        android:id="@+id/inputImagePreview"
+    <androidx.camera.view.PreviewView
+        android:id="@+id/cameraPreviewView"
         android:layout_width="match_parent"
         android:layout_height="220dp"
         android:layout_marginTop="8dp"
-        android:scaleType="centerCrop"
-        android:background="#DDDDDD" />
+        android:scaleType="centerCrop" />
 
 
     <TextView
