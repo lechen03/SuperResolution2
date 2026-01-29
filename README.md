@@ -1,13 +1,15 @@
-# SuperResolution2 - Android Image Super-Resolution App
+# DepthEstimation - Android Depth Estimation App
 
 > **IMPORTANT:** This project is sourced from the official Qualcomm AI Engine Direct Helper repository:
 > https://github.com/quic/ai-engine-direct-helper/tree/main/samples/android/SuperResolution2
+>
+> **Note:** This sample has been modified from the original super-resolution app to demonstrate depth estimation using the DepthAnything_V2_Small model.
 >
 > This is a sample application demonstrating the use of QAI AppBuilder SDK for on-device AI inference.
 
 ## Overview
 
-This is an Android application that demonstrates AI-powered image super-resolution using Qualcomm's QNN (Qualcomm Neural Network) SDK. The app takes low-resolution images (128x128) and outputs 4x upscaled high-resolution images (512x512) using deep learning models running on Snapdragon NPUs.
+This is an Android application that demonstrates AI-powered monocular depth estimation using Qualcomm's QNN (Qualcomm Neural Network) SDK. The app takes images of any resolution and generates depth map visualizations using the DepthAnything_V2_Small model running on Snapdragon NPUs.
 
 **Key Technologies:**
 - Android (Java) with JNI for native code integration
@@ -83,11 +85,11 @@ app/
 
 ### 1. Prepare Model Files
 
-Place your super-resolution model `.bin` files on the device:
+Place your depth estimation model `.bin` files on the device:
 
 ```
-/sdcard/AIModels/SuperResolution/
-├── real_esrgan_x4plus.bin
+/sdcard/AIModels/DepthEstimation/
+├── DepthAnything_V2_Small.bin
 ├── model2.bin
 └── ...
 ```
@@ -100,25 +102,27 @@ The app automatically scans this directory and populates a dropdown with availab
 2. Grant storage permissions when prompted
 3. Select a model from the dropdown
 4. Tap "Select Image" to choose an input image
-5. Tap "Convert" to run super-resolution
-6. The output image will be displayed and saved to `/sdcard/AIModels/SuperResolution/`
+5. Tap "Convert" to run depth estimation
+6. The output depth heatmap will be displayed and saved to `/sdcard/AIModels/DepthEstimation/`
 
 ### 3. Input/Output Specifications
 
-- **Input:** 128x128 RGB image, resized from any source image
-- **Output:** 512x512 RGB image (4x upscaling)
+- **Input:** Any resolution RGB image (automatically resized to 518x518 for model)
+- **Output:** Depth heatmap with JET colormap (blue=near, red=far), resized to original input dimensions
 - **Data Format:** Float32, normalized [0,1], HWC layout
+- **Model Input:** 518x518x3 RGB tensor
+- **Model Output:** 518x518x1 depth map
 
 ## Architecture
 
 ### Data Flow
 
 ```
-1. User selects image
+1. User selects image (any resolution)
    ↓
-2. Java: Resize to 128x128, BGR→RGB conversion
+2. Java: Capture original dimensions, resize to 518x518
    ↓
-3. Java: Normalize to [0,1] float32
+3. Java: BGR→RGB conversion, normalize to [0,1] float32
    ↓
 4. Pass via Direct ByteBuffer to native code
    ↓
@@ -126,19 +130,21 @@ The app automatically scans this directory and populates a dropdown with availab
    ↓
 6. C++: Execute inference on NPU via QNN
    ↓
-7. C++: Return output via Direct ByteBuffer
+7. C++: Return depth map via Direct ByteBuffer
    ↓
-8. Java: Denormalize to [0,255], RGB→BGR
+8. Java: Normalize depth to [0,255], apply JET colormap
    ↓
-9. Display and save result
+9. Java: Resize back to original image dimensions
+   ↓
+10. Display and save depth heatmap
 ```
 
 ### Key Components
 
 **MainActivity.java** (`app/src/main/java/com/example/superresolution/MainActivity.java`)
 - UI controller for image selection and model management
-- Image preprocessing: resize, color conversion, normalization
-- Postprocessing: denormalization, color conversion
+- Image preprocessing: resize to 518x518, color conversion, normalization
+- Postprocessing: depth normalization, JET colormap application, resize to original dimensions
 - JNI bridge to native inference code
 
 **native-lib.cpp** (`app/src/main/cpp/native-lib.cpp`)
@@ -154,9 +160,18 @@ The app automatically scans this directory and populates a dropdown with availab
 
 ## Model Format
 
-The app expects models in Qualcomm's `.bin` format compatible with QAI AppBuilder. The default model name is `real_esrgan_x4plus`.
+The app expects models in Qualcomm's `.bin` format compatible with QAI AppBuilder. The default model name is `DepthAnything_V2_Small`.
 
 For information on obtaining or converting models, see the [QAI AppBuilder documentation](https://github.com/quic/ai-engine-direct-helper).
+
+## Depth Visualization
+
+The app uses the JET colormap for depth visualization:
+- **Blue/Purple:** Near objects (smaller depth values)
+- **Green/Yellow:** Medium distance
+- **Red:** Far objects (larger depth values)
+
+This colormap is standard in depth estimation and provides clear visual discrimination between near and far objects in the scene.
 
 ## Performance
 
@@ -164,6 +179,8 @@ For information on obtaining or converting models, see the [QAI AppBuilder docum
 - **Backend:** QNN HTP (Hexagon Tensor Processor)
 - **Performance Mode:** "burst" mode for optimized inference
 - **Memory:** Uses direct ByteBuffers for zero-copy JNI transfer
+- **Input Buffer:** 518 × 518 × 3 × 4 bytes ≈ 3.1 MB
+- **Output Buffer:** 518 × 518 × 1 × 4 bytes ≈ 1.0 MB
 
 ## Important Notes
 
@@ -173,14 +190,17 @@ For information on obtaining or converting models, see the [QAI AppBuilder docum
 
 3. **Runtime Libraries:** QNN backend libraries (`libQnnHtp.so`, `libQnnSystem.so`) must be present in the app's native library directory.
 
-4. **Model Storage:** Models must be placed in `/sdcard/AIModels/SuperResolution/` on the device.
+4. **Model Storage:** Models must be placed in `/sdcard/AIModels/DepthEstimation/` on the device.
 
 5. **Permissions:** The app requires "Manage All Files" permission on Android 11+ to access models and save outputs.
+
+6. **Aspect Ratio Handling:** Input images are directly resized to 518x518 without aspect ratio preservation. Output is resized back to the original input dimensions.
 
 ## Related Resources
 
 - [QAI AppBuilder Official Repository](https://github.com/quic/ai-engine-direct-helper)
 - [QAI AppBuilder Build Instructions](https://github.com/quic/ai-engine-direct-helper/blob/main/BUILD.md)
+- [Depth Anything V2 Paper](https://arxiv.org/abs/2401.10891)
 - [Qualcomm AI Hub](https://aihub.qualcomm.com/)
 - [Qualcomm Developer Network](https://developer.qualcomm.com/)
 
@@ -190,7 +210,7 @@ Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
 
 SPDX-License-Identifier: BSD-3-Clause
 
-This project is a sample application from the Qualcomm AI Engine Direct Helper repository. See the [official repository](https://github.com/quic/ai-engine-direct-helper) for the original source code and licensing information.
+This project is a modified sample application from the Qualcomm AI Engine Direct Helper repository. See the [official repository](https://github.com/quic/ai-engine-direct-helper) for the original source code and licensing information.
 
 ## Support
 

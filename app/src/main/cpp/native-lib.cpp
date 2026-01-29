@@ -32,7 +32,7 @@ void My_Log(const std::string& message) {
 #endif
 
 namespace fs = std::filesystem;
-const std::string MODEL_NAME = "real_esrgan_x4plus";
+const std::string MODEL_NAME = "DepthAnything_V2_Small";
 const int scale = 4;
 
 extern "C" JNIEXPORT jint JNICALL

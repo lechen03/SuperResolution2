@@ -63,7 +63,7 @@ public class MainActivity extends AppCompatActivity {
     private Spinner spinner_models;
  	private ArrayList<String> CV_Models = new ArrayList<>();
     private String nativeLibPath = "";
-	private String cv_path = "/sdcard/AIModels/SuperResolution/";
+	private String cv_path = "/sdcard/AIModels/DepthEstimation/";
 	private ArrayAdapter<String> adapter;
 	private String TAG = "superresolution";
 	private boolean DEBUG = false;
@@ -71,9 +71,10 @@ public class MainActivity extends AppCompatActivity {
 	private String input_img = "";
     private String output_img = "";
     private File rootDir;
-    private static final int IMAGE_WIDTH = 128;
-    private static final int IMAGE_HEIGHT = 128;
-    private static final int SCALE = 4;
+    private static final int MODEL_INPUT_WIDTH = 518;
+    private static final int MODEL_INPUT_HEIGHT = 518;
+    private int originalImageWidth = 0;
+    private int originalImageHeight = 0;
     public void requestPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
@@ -152,19 +153,20 @@ public class MainActivity extends AppCompatActivity {
             if(DEBUG) Log.d(TAG,"covertImageButton,output_img=" + output_img);
 
             Bitmap bitmap = BitmapFactory.decodeFile(input_img);
-            Bitmap resizedBitmap = Bitmap.createScaledBitmap(bitmap, IMAGE_WIDTH, IMAGE_HEIGHT, true);
+            Bitmap resizedBitmap = Bitmap.createScaledBitmap(bitmap, MODEL_INPUT_WIDTH, MODEL_INPUT_HEIGHT, true);
 
             ByteBuffer inputBuffer = preprocess(resizedBitmap);
 
-            int srWidth = SCALE * IMAGE_WIDTH;
-            int srHeight = SCALE * IMAGE_HEIGHT;
-            int outputBufferSize = srWidth * srHeight * 3 * 4; // float32
+            int modelOutputWidth = MODEL_INPUT_WIDTH;
+            int modelOutputHeight = MODEL_INPUT_HEIGHT;
+            int outputBufferSize = modelOutputWidth * modelOutputHeight * 1 * 4; // float32, 1 channel
             ByteBuffer outputBuffer = ByteBuffer.allocateDirect(outputBufferSize);
             outputBuffer.order(ByteOrder.nativeOrder());
 
             SuperResolution(nativeLibPath, model_name, inputBuffer, outputBuffer);
 
-            Bitmap outputBitmap = postprocess(outputBuffer, srWidth, srHeight);
+            Bitmap outputBitmap = postprocess(outputBuffer, modelOutputWidth, modelOutputHeight,
+                                              originalImageWidth, originalImageHeight);
             outputImagePreview.setImageBitmap(outputBitmap);
 
             try (FileOutputStream out = new FileOutputStream(output_img)) {
@@ -285,6 +287,11 @@ public class MainActivity extends AppCompatActivity {
             if (input_imgFile.exists()) {
                 Bitmap bitmap = BitmapFactory.decodeFile(input_imgFile.getAbsolutePath());
                 inputImagePreview.setImageBitmap(bitmap);
+
+                // Capture original dimensions
+                originalImageWidth = bitmap.getWidth();
+                originalImageHeight = bitmap.getHeight();
+                Log.d(TAG, "Original image size: " + originalImageWidth + "x" + originalImageHeight);
             }
         }
     }
@@ -300,35 +307,50 @@ public class MainActivity extends AppCompatActivity {
         Imgproc.cvtColor(mat, mat, Imgproc.COLOR_BGR2RGB);
         mat.convertTo(mat, CvType.CV_32F, 1.0 / 255.0);
 
-        int bufferSize = IMAGE_WIDTH * IMAGE_HEIGHT * 3 * 4; // float32
+        int bufferSize = MODEL_INPUT_WIDTH * MODEL_INPUT_HEIGHT * 3 * 4; // float32
         ByteBuffer byteBuffer = ByteBuffer.allocateDirect(bufferSize);
         byteBuffer.order(ByteOrder.nativeOrder());
         FloatBuffer floatBuffer = byteBuffer.asFloatBuffer();
 
-        float[] data = new float[IMAGE_WIDTH * IMAGE_HEIGHT * 3];
+        float[] data = new float[MODEL_INPUT_WIDTH * MODEL_INPUT_HEIGHT * 3];
         mat.get(0, 0, data);
         floatBuffer.put(data);
 
         return byteBuffer;
     }
 
-    private Bitmap postprocess(ByteBuffer buffer, int width, int height) {
+    private Bitmap postprocess(ByteBuffer buffer, int depthMapWidth, int depthMapHeight,
+                               int targetWidth, int targetHeight) {
         buffer.rewind();
         FloatBuffer floatBuffer = buffer.asFloatBuffer();
-        float[] data = new float[width * height * 3];
-        floatBuffer.get(data);
 
-        for (int i = 0; i < data.length; i++) {
-            data[i] = Math.max(0.0f, Math.min(255.0f, data[i] * 255.0f));
-        }
+        // Read single-channel depth data
+        float[] depthData = new float[depthMapWidth * depthMapHeight];
+        floatBuffer.get(depthData);
 
-        Mat mat = new Mat(height, width, CvType.CV_32FC3);
-        mat.put(0, 0, data);
-        mat.convertTo(mat, CvType.CV_8UC3);
-        Imgproc.cvtColor(mat, mat, Imgproc.COLOR_RGB2BGR);
+        // Create grayscale Mat from depth data
+        Mat depthMat = new Mat(depthMapHeight, depthMapWidth, CvType.CV_32FC1);
+        depthMat.put(0, 0, depthData);
 
-        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        Utils.matToBitmap(mat, bitmap);
+        // Normalize depth to 0-255 range for colormap
+        Mat normalizedDepth = new Mat();
+        Core.normalize(depthMat, normalizedDepth, 0, 255, Core.NORM_MINMAX, CvType.CV_8UC1);
+
+        // Apply JET colormap (blue=near, red=far)
+        Mat colorDepth = new Mat();
+        Imgproc.applyColorMap(normalizedDepth, colorDepth, Imgproc.COLORMAP_JET);
+
+        // Convert BGR to RGB for Android bitmap
+        Imgproc.cvtColor(colorDepth, colorDepth, Imgproc.COLOR_BGR2RGB);
+
+        // Resize back to original image dimensions
+        Mat resizedDepth = new Mat();
+        Size targetSize = new Size(targetWidth, targetHeight);
+        Imgproc.resize(colorDepth, resizedDepth, targetSize, 0, 0, Imgproc.INTER_LINEAR);
+
+        // Convert to bitmap
+        Bitmap bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888);
+        Utils.matToBitmap(resizedDepth, bitmap);
 
         return bitmap;
     }
