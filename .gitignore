@@ -1,2 +1,6 @@
 CLAUDE.md
 DESCRIPTION.md
+.gradle/
+.idea/
+build/
+app/.cxx/
